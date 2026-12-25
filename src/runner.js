@@ -3,124 +3,97 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+function nodeMajorVersion() {
+  return parseInt(process.versions.node.split(".")[0], 10) || 0;
+}
+
+/** Strategy table for compiling & executing local solution files. */
+const RUNNERS = {
+  ".cpp": ({ absPath, dir, tmpDir }) => {
+    const outBin = path.join(tmpDir, "solution");
+    return {
+      compile: ["g++", ["-std=c++20", "-O2", "-Wall", `-I${dir}`, absPath, "-o", outBin]],
+      exec: [outBin, []],
+    };
+  },
+  ".cc": (ctx) => RUNNERS[".cpp"](ctx),
+  ".cxx": (ctx) => RUNNERS[".cpp"](ctx),
+  ".c": ({ absPath, dir, tmpDir }) => {
+    const outBin = path.join(tmpDir, "solution");
+    return {
+      compile: ["gcc", ["-std=c11", "-O2", "-Wall", `-I${dir}`, absPath, "-o", outBin, "-lm"]],
+      exec: [outBin, []],
+    };
+  },
+  ".go": ({ absPath }) => ({ exec: ["go", ["run", absPath]] }),
+  ".py": ({ absPath }) => ({ exec: ["python3", [absPath]] }),
+  ".js": ({ absPath }) => ({ exec: [process.execPath, [absPath]] }),
+  ".mjs": ({ absPath }) => ({ exec: [process.execPath, [absPath]] }),
+  ".ts": ({ absPath }) => {
+    if (nodeMajorVersion() < 22) {
+      throw new Error("Running .ts files directly requires Node.js 22+ (native TypeScript execution).");
+    }
+    return { exec: [process.execPath, [absPath]] };
+  },
+  ".rs": ({ absPath, tmpDir }) => {
+    const outBin = path.join(tmpDir, "solution");
+    return {
+      compile: ["rustc", ["-O", absPath, "-o", outBin]],
+      exec: [outBin, []],
+    };
+  },
+  ".java": ({ absPath, tmpDir }) => ({
+    compile: ["javac", ["-d", tmpDir, absPath]],
+    exec: ["java", ["-cp", tmpDir, path.basename(absPath, ".java")]],
+  }),
+};
+
 /**
- * Compile (if compiled language) into a temporary directory and execute a local solution file.
- * Leaves zero `a.out` or build artifacts behind in the user's solution directory.
+ * Compile (if needed) into a temp directory and run a local solution file.
+ * Leaves zero `a.out` or build artifacts behind in the user's solution folder.
  */
-export function runSolutionFile(filePath) {
+export function runSolutionFile(filePath, { stdio = "inherit" } = {}) {
   const absPath = path.resolve(filePath);
   if (!fs.existsSync(absPath)) {
     throw new Error(`File not found: ${filePath}`);
   }
 
   const ext = path.extname(absPath).toLowerCase();
+  const builder = RUNNERS[ext];
+  if (!builder) {
+    throw new Error(`Unsupported file extension "${ext}" for lc run.`);
+  }
+
   const dir = path.dirname(absPath);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lc-run-"));
 
   try {
-    let cmd;
-    let args;
+    const plan = builder({ absPath, dir, tmpDir });
 
-    switch (ext) {
-      case ".cpp":
-      case ".cc":
-      case ".cxx": {
-        const outBin = path.join(tmpDir, "solution");
-        const compile = spawnSync(
-          "g++",
-          ["-std=c++20", "-O2", "-Wall", `-I${dir}`, absPath, "-o", outBin],
-          { stdio: "inherit" }
-        );
-        if (compile.error) {
-          throw new Error(`Failed to run g++: ${compile.error.message}`);
-        }
-        if (compile.status !== 0) {
-          return { ok: false, stage: "compile", exitCode: compile.status, elapsedMs: 0 };
-        }
-        cmd = outBin;
-        args = [];
-        break;
+    if (plan.compile) {
+      const [bin, args] = plan.compile;
+      const compiled = spawnSync(bin, args, { stdio });
+      if (compiled.error) {
+        throw new Error(`Failed to run ${bin}: ${compiled.error.message}`);
       }
-
-      case ".c": {
-        const outBin = path.join(tmpDir, "solution");
-        const compile = spawnSync(
-          "gcc",
-          ["-std=c11", "-O2", "-Wall", "-Wextra", `-I${dir}`, absPath, "-o", outBin, "-lm"],
-          { stdio: "inherit" }
-        );
-        if (compile.error) {
-          throw new Error(`Failed to run gcc: ${compile.error.message}`);
-        }
-        if (compile.status !== 0) {
-          return { ok: false, stage: "compile", exitCode: compile.status, elapsedMs: 0 };
-        }
-        cmd = outBin;
-        args = [];
-        break;
+      if (compiled.status !== 0) {
+        return { ok: false, stage: "compile", exitCode: compiled.status ?? 1, elapsedMs: 0 };
       }
-
-      case ".go":
-        cmd = "go";
-        args = ["run", absPath];
-        break;
-
-      case ".py":
-        cmd = "python3";
-        args = [absPath];
-        break;
-
-      case ".js":
-      case ".mjs":
-      case ".ts":
-        cmd = process.execPath;
-        args = [absPath];
-        break;
-
-      case ".rs": {
-        const outBin = path.join(tmpDir, "solution");
-        const compile = spawnSync("rustc", ["-O", absPath, "-o", outBin], { stdio: "inherit" });
-        if (compile.error) {
-          throw new Error(`Failed to run rustc: ${compile.error.message}`);
-        }
-        if (compile.status !== 0) {
-          return { ok: false, stage: "compile", exitCode: compile.status, elapsedMs: 0 };
-        }
-        cmd = outBin;
-        args = [];
-        break;
-      }
-
-      case ".java": {
-        const compile = spawnSync("javac", ["-d", tmpDir, absPath], { stdio: "inherit" });
-        if (compile.error) {
-          throw new Error(`Failed to run javac: ${compile.error.message}`);
-        }
-        if (compile.status !== 0) {
-          return { ok: false, stage: "compile", exitCode: compile.status, elapsedMs: 0 };
-        }
-        const className = path.basename(absPath, ".java");
-        cmd = "java";
-        args = ["-cp", tmpDir, className];
-        break;
-      }
-
-      default:
-        throw new Error(`Unsupported file extension "${ext}" for lc run.`);
     }
 
+    const [cmd, args] = plan.exec;
     const start = performance.now();
-    const run = spawnSync(cmd, args, { stdio: "inherit", cwd: dir });
+    const res = spawnSync(cmd, args, { stdio, cwd: dir });
     const elapsedMs = Math.round(performance.now() - start);
 
-    if (run.error) {
-      throw new Error(`Failed to execute ${cmd}: ${run.error.message}`);
+    if (res.error) {
+      throw new Error(`Failed to execute ${cmd}: ${res.error.message}`);
     }
 
     return {
-      ok: run.status === 0,
+      ok: res.status === 0,
       stage: "run",
-      exitCode: run.status ?? 1,
+      exitCode: res.status ?? 1,
       elapsedMs,
     };
   } finally {

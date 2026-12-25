@@ -38,10 +38,10 @@ lc config set naming id-snake
 # Fetch today's Daily Challenge, print statement, and scaffold a runnable C++ file
 lc daily --show
 
-# Fetch any problem by ID, slug, or full URL
+# Fetch any problem by ID, slug, or full URL (supports comma-separated or repeated --lang)
 lc get 1
 lc get two-sum --lang go
-lc get https://leetcode.com/problems/valid-sudoku/ --lang cpp --lang py
+lc get https://leetcode.com/problems/valid-sudoku/ --lang cpp,py
 
 # Read a problem statement in your terminal (with optional --hints)
 lc show 128
@@ -81,9 +81,19 @@ lc user <username>
 | `lc user <username>` | Print public LeetCode profile stats & difficulty bars |
 | `lc config [get\|set\|reset]` | View or update default language, directory, and file naming style |
 
+## Architecture
+
+- `bin/index.js` — Thin executable entrypoint forwarding `process.argv` to `runCli`.
+- `src/cli.js` — Command dispatch table & handlers using Dependency Injection (`client`, `stdout`, `stderr`, `runner`).
+- `src/client.js` & `src/queries.js` — Injectable `LeetCodeClient` over GraphQL with timeout and error normalization.
+- `src/scaffold.js` & `src/templates/lcUtils.js` — Strategy registry (`FILE_STRATEGIES`) assembling runnable per-language test harnesses and the C++ `lc_utils.h` template.
+- `src/runner.js` — Declarative `RUNNERS` strategy table for compiling in temp dirs and executing solutions.
+- `src/store.js`, `src/languages.js`, `src/htmlToText.js`, `src/format.js` — XDG persistence, language/naming registry, HTML-to-terminal renderer, and ANSI formatting helpers.
+
 ## Development & Testing
 
 ```bash
 npm run check
 npm test
+npm run test:coverage
 ```
